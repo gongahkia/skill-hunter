@@ -372,3 +372,354 @@ it('reads legacy public judgment headers and paragraph anchors', () => {
     date: '29 November 2013',
   });
 });
+
+it('refreshes retained definitions, replaced targets and extended citations without stealing focus', () => {
+  const root = fixture();
+  const use = document.createElement('p');
+  use.innerHTML = 'A person reads section 3(1) and section 2';
+  root.append(use);
+  const annotations = new Annotations(root, url);
+  annotations.scan();
+  const [term, local, extended] = use.querySelectorAll<HTMLElement>(
+    '[data-skill-hunter-reference]'
+  );
+  term.focus();
+  const def = root.querySelector('.def') as HTMLElement;
+  def.textContent = '“person” means the revised definition;';
+  const target = document.createElement('span');
+  target.id = 'pr3-ss1-';
+  target.textContent = 'Revised target.';
+  root.querySelector('#pr3-ss1-')?.replaceWith(target);
+  use.append(' of the Employment Act 1968.');
+  annotations.scan();
+  expect(document.activeElement).toBe(term);
+  expect(annotations.reference(term)?.text).toContain('revised definition');
+  expect(annotations.reference(local)?.target).toBe(target);
+  expect(annotations.reference(extended)).toMatchObject({
+    kind: 'statute',
+    act: 'Employment Act 1968',
+  });
+  expect(use.querySelectorAll('[tabindex]')).toHaveLength(3);
+  expect(use.querySelector('[data-skill-hunter-reference] span')).toBeNull();
+  def.remove();
+  annotations.scan();
+  expect(annotations.reference(term)).toBeUndefined();
+  expect(term.isConnected).toBe(false);
+  annotations.clear();
+  expect(use.innerHTML).toBe(
+    'A person reads section 3(1) and section 2 of the Employment Act 1968.'
+  );
+});
+
+it('keeps distinct text runs apart across controls, breaks and links', () => {
+  const root = fixture();
+  root.innerHTML =
+    '<p>SG<br>CA SG<button>test</button>HC SG<a href="https://example.org">x</a>CA SG<em>HC</em>(A)</p>';
+  const original = root.innerHTML;
+  const annotations = new Annotations(root, url);
+  annotations.scan();
+  expect(root.querySelectorAll('[tabindex]')).toHaveLength(1);
+  expect(root.querySelector('[aria-label]')?.getAttribute('aria-label')).toBe('SGHC(A): preview');
+  annotations.clear();
+  expect(root.innerHTML).toBe(original);
+});
+
+it('uses the nearest scope introduction and matches a nonbreaking space without replacing it', () => {
+  const root = fixture();
+  root.innerHTML =
+    '<div id="pr1-he-">Interpretation</div><p>In this section —</p><p class="def">“worker” means local;</p><p>In this Act —</p><p class="def">“part time” means throughout;</p><p id="pr2-he-">Scope</p><p id="use">worker, part&nbsp;time</p>';
+  const annotations = new Annotations(root, url);
+  annotations.scan();
+  const term = root.querySelector('#use span') as HTMLElement;
+  expect(term.textContent).toBe('part\u00a0time');
+  expect(annotations.reference(term)?.text).toContain('throughout');
+  expect(root.querySelectorAll('#use span')).toHaveLength(1);
+});
+
+it('preserves emphasis in simple blocks and removes triggers while the root is hidden', () => {
+  const root = fixture();
+  root.innerHTML =
+    '<div>SG<em>HC</em>(A)</div><section>SG<em>CA</em></section><div>SG</div><div>HC</div>';
+  const original = root.innerHTML;
+  const annotations = new Annotations(root, url);
+  annotations.scan();
+  expect(
+    Array.from(root.querySelectorAll('[aria-label]'), (el) => el.getAttribute('aria-label'))
+  ).toEqual(['SGHC(A): preview', 'SGCA: preview']);
+  root.hidden = true;
+  annotations.scan();
+  expect(root.innerHTML).toBe(original);
+  root.hidden = false;
+  annotations.scan();
+  expect(root.querySelectorAll('[tabindex]')).toHaveLength(2);
+});
+
+describe('long and changing statutes', () => {
+  function changeOnce(annotations: Annotations, edit: () => void) {
+    const observer = new MutationObserver(jest.fn());
+    observer.observe(annotations.root, { childList: true, subtree: true, characterData: true });
+    edit();
+    const records = observer.takeRecords();
+    observer.disconnect();
+    expect(records).toHaveLength(1);
+    annotations.scan(Infinity, undefined, records[0]);
+  }
+
+  it.each(['<p></p>', '<table><tbody><tr><td></td></tr></tbody></table>'])(
+    'keeps references separate before and after filling an empty block in %s',
+    (html) => {
+      const root = fixture();
+      root.innerHTML = '<div>SG' + html + 'CA</div>';
+      const block = root.querySelector('p,td') as HTMLElement;
+      const empty = document.createTextNode('');
+      block.append(empty);
+      const annotations = new Annotations(root, url);
+      annotations.scan();
+      expect(root.querySelector('[data-skill-hunter-reference]')).toBeNull();
+      changeOnce(annotations, () => {
+        if (block.tagName === 'P') empty.data = 'SLR';
+        else block.textContent = 'SLR';
+      });
+      expect(Array.from(root.querySelectorAll('span'), (span) => span.textContent)).toEqual([
+        'SLR',
+      ]);
+      annotations.clear();
+      expect(root.textContent).toBe('SGSLRCA');
+    }
+  );
+
+  it('keeps one native link together across its own blocks', () => {
+    const root = fixture();
+    root.innerHTML = '<a href="#pr3-"><div>section </div><div>3</div></a>';
+    const annotations = new Annotations(root, url);
+    annotations.scan();
+    const spans = Array.from(root.querySelectorAll('a span'));
+    expect(spans).toHaveLength(2);
+    expect(new Set(spans.map((el) => el.getAttribute(ANNOTATION_ATTR))).size).toBe(1);
+    expect(annotations.reference(spans[0])?.label).toBe('section 3');
+    expect(root.querySelector('[tabindex]')).toBeNull();
+  });
+
+  it('keeps unrelated matches intact after local changes and releases removed spans', () => {
+    const root = fixture();
+    root.innerHTML = '<p>SGHC</p>'.repeat(140);
+    const annotations = new Annotations(root, url);
+    annotations.scan();
+    const first = root.querySelector('span') as HTMLElement;
+    const reference = annotations.reference(first);
+    first.focus();
+    const paragraph = document.createElement('p');
+    paragraph.innerHTML = 'See SG<em>HC</em>(A)';
+    changeOnce(annotations, () => root.append(paragraph));
+    expect(paragraph.querySelectorAll('span')).toHaveLength(3);
+    expect(paragraph.querySelectorAll('[tabindex]')).toHaveLength(1);
+    changeOnce(annotations, () => {
+      (paragraph.firstChild as Text).data = 'See also ';
+    });
+    expect(annotations.reference(first)).toBe(reference);
+    const removed = paragraph.querySelector('span') as Element;
+    changeOnce(annotations, () => {
+      paragraph.textContent = 'See SLR and SGCA';
+    });
+    expect(annotations.reference(removed)).toBeUndefined();
+    const groups = new Set(
+      Array.from(root.querySelectorAll('span'), (span) => span.getAttribute(ANNOTATION_ATTR))
+    );
+    expect(groups.size).toBe(142);
+    expect(document.activeElement).toBe(first);
+    changeOnce(annotations, () => paragraph.remove());
+    expect(paragraph.innerHTML).toBe('See SLR and SGCA');
+    expect(annotations.reference(first)).toBe(reference);
+    const hidden = document.createElement('p');
+    hidden.hidden = true;
+    hidden.textContent = 'SGCA';
+    changeOnce(annotations, () => root.append(hidden));
+    expect(hidden.querySelector('span')).toBeNull();
+  });
+
+  it('refreshes earlier citations and later terms when a single edit changes declarations', () => {
+    const root = fixture();
+    root.innerHTML =
+      '<p id="pr1-he-">Definitions</p><p id="intro">In this Act —</p><div class="def">“worker” means a person;</div><p id="pr2-he-">Use</p><p id="use">A worker reads s 10 of the PC.</p><p id="alias">Penal Code 1871 (<em>the </em>“the <b>ABC</b>”)</p>';
+    const annotations = new Annotations(root, url);
+    annotations.scan();
+    const use = root.querySelector('#use') as Element;
+    expect(use.querySelector('span')?.textContent).toBe('worker');
+    changeOnce(annotations, () => {
+      (root.querySelector('#intro') as Element).textContent = 'In this section —';
+    });
+    expect(use.querySelector('span')).toBeNull();
+    changeOnce(annotations, () => {
+      (root.querySelector('#alias b') as Element).textContent = 'PC';
+    });
+    expect(annotations.reference(use.querySelector('span') as Element)).toMatchObject({
+      act: 'Penal Code 1871',
+      section: '10',
+    });
+    changeOnce(annotations, () => {
+      (root.querySelector('#alias') as Element).textContent = 'No declaration';
+    });
+    expect(use.querySelector('span')).toBeNull();
+  });
+
+  it('pauses while reading definition introductions and resumes with the right scope', () => {
+    const root = fixture();
+    root.innerHTML =
+      '<p>In this Act,</p>' +
+      '<i> </i>'.repeat(1000) +
+      '<div class="def">“tenant” means a person.</div><p>A tenant.</p>';
+    const annotations = new Annotations(root, url);
+    const pending = annotations.scan(0);
+    expect(pending).toBeDefined();
+    expect(root.querySelector('span')).toBeNull();
+    annotations.scan(Infinity, pending);
+    expect(root.querySelector('p:last-child span')?.textContent).toBe('tenant');
+  });
+
+  it('can yield before the last anchor and still resolve a forward reference', () => {
+    const root = fixture();
+    root.innerHTML =
+      '<p>See section 99.</p>' +
+      Array.from({ length: 1000 }, (_, i) => `<a name="target-${i}"></a>`).join('') +
+      '<a name="pr99-he-">Last section</a>';
+    const target = root.lastElementChild as Element;
+    const annotations = new Annotations(root, url);
+    let pending = annotations.scan(0);
+    let pauses = 0;
+    while (pending) {
+      expect(root.querySelector('span')).toBeNull();
+      pending = annotations.scan(0, pending);
+      pauses++;
+    }
+    expect(pauses).toBeGreaterThan(1);
+    expect(annotations.reference(root.querySelector('p span') as Element)?.target).toBe(target);
+  });
+
+  it('can pause within a single dense block, resume and rescan without duplicating matches', () => {
+    const root = fixture();
+    const html = '<p>' + 'SGCA and SLR. '.repeat(300) + '</p>';
+    root.innerHTML = html;
+    const annotations = new Annotations(root, url);
+    let pending = annotations.scan(0);
+    expect(pending).toBeDefined();
+    expect(root.querySelectorAll('span').length).toBeLessThan(600);
+    let pauses = 0;
+    while (pending) {
+      pauses++;
+      pending = annotations.scan(0, pending);
+    }
+    expect(pauses).toBeGreaterThan(2);
+    const original = Array.from(root.querySelectorAll('span'));
+    expect(original).toHaveLength(600);
+    annotations.scan();
+    expect(Array.from(root.querySelectorAll('span')).every((el, i) => el === original[i])).toBe(
+      true
+    );
+    expect(root.querySelectorAll('[tabindex]')).toHaveLength(600);
+    annotations.clear();
+    expect(root.innerHTML).toBe(html);
+  });
+
+  it('keeps group identifiers unique while inserting citations ahead of retained triggers', () => {
+    const root = fixture();
+    root.innerHTML = '<p>SGCA</p>'.repeat(150);
+    const annotations = new Annotations(root, url);
+    annotations.scan();
+    const last = root.querySelector('p:last-child span') as HTMLElement;
+    const prior = last.getAttribute(ANNOTATION_ATTR);
+    root.insertAdjacentHTML('afterbegin', '<p>See SLR</p>');
+    let pending = annotations.scan(0);
+    while (pending) {
+      const spans = root.querySelectorAll('span');
+      expect(new Set(Array.from(spans, (el) => el.getAttribute(ANNOTATION_ATTR))).size).toBe(
+        spans.length
+      );
+      pending = annotations.scan(0, pending);
+    }
+    expect(last.getAttribute(ANNOTATION_ATTR)).toBe(prior);
+    expect(root.querySelectorAll('span')).toHaveLength(151);
+  });
+
+  it.each(['height changed', 'cell removed', 'disabled'])(
+    'only reapplies a verified one-line correction at its measured width and stops when %s',
+    (reason) => {
+      const root = fixture();
+      root.innerHTML =
+        '<table><tr>' + '<td style="line-height: 20px">SGCA</td>'.repeat(4) + '</tr></table>';
+      const original = root.innerHTML;
+      const cells = Array.from(root.querySelectorAll('td'));
+      let width = 400;
+      let correctedHeight = 40;
+      cells.forEach((cell, i) => {
+        Object.defineProperties(cell, {
+          offsetWidth: { get: () => width },
+          offsetHeight: {
+            get: () => {
+              const span = cell.querySelector('span');
+              if (!span || i === 1) return 40;
+              if (i === 2) return 80;
+              return i === 0 && span.style.marginInlineEnd ? correctedHeight : 60;
+            },
+          },
+        });
+      });
+      const originalObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+      let resize: () => void = jest.fn();
+      const observe = jest.fn();
+      const disconnect = jest.fn();
+      Object.defineProperty(globalThis, 'ResizeObserver', {
+        configurable: true,
+        value: jest.fn().mockImplementation((callback: () => void) => {
+          resize = callback;
+          return { observe, disconnect };
+        }),
+      });
+      const annotations = new Annotations(root, url);
+      jest.useFakeTimers();
+      try {
+        annotations.scan();
+        const spans = Array.from(root.querySelectorAll('span'));
+        expect(spans.map((span) => !!span.style.marginInlineEnd)).toEqual([
+          true,
+          false,
+          false,
+          false,
+        ]);
+        resize();
+        expect(cells[0].offsetHeight).toBe(40);
+        width = 480;
+        resize();
+        expect(spans[0].style.marginInlineEnd).toBe('');
+        expect(disconnect).toHaveBeenCalledTimes(1);
+        jest.runOnlyPendingTimers();
+        expect(observe).toHaveBeenCalledTimes(2);
+        width = 400;
+        resize();
+        expect(cells[0].offsetHeight).toBe(40);
+        jest.runOnlyPendingTimers();
+        width = 480;
+        resize();
+        if (reason === 'disabled') annotations.clear();
+        else {
+          jest.runOnlyPendingTimers();
+          if (reason === 'cell removed') cells[0].remove();
+          else correctedHeight = 39;
+          width = 400;
+          resize();
+          expect(cells[0].offsetHeight).toBe(60);
+          if (reason === 'cell removed') cells[1].before(cells[0]);
+        }
+        const count = observe.mock.calls.length;
+        jest.runOnlyPendingTimers();
+        expect(observe).toHaveBeenCalledTimes(count);
+        expect(spans[0].style.marginInlineEnd).toBe('');
+      } finally {
+        jest.useRealTimers();
+        annotations.clear();
+        if (originalObserver) Object.defineProperty(globalThis, 'ResizeObserver', originalObserver);
+        else Reflect.deleteProperty(globalThis, 'ResizeObserver');
+      }
+      expect(root.innerHTML).toBe(original);
+    }
+  );
+});
