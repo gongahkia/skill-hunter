@@ -1,11 +1,11 @@
 import type { FetchResponse, Lookup, Preview, Reference, SourceLookup } from '@/types';
 import { lookupUrl } from '@/utils/network';
-import { actAliases, caseUrl, knownActUrl, normalizeAct } from './references';
+import { caseUrl, citesProvision, knownActUrl, matchesAct, normalizeAct } from './references';
 import {
+  anchorName,
   cleanText,
   contentRoot,
   editionUrl,
-  escapeRegex,
   localPreview,
   localTarget,
   pageSummary,
@@ -13,7 +13,8 @@ import {
   parseHtml,
   provisionText,
   searchCandidates,
-  sectionNumber,
+  provisionWarning,
+  sectionFromAnchor,
   statuteVersion,
 } from './sources';
 import { definitionFor, extractDefinitions } from './definitions';
@@ -103,7 +104,7 @@ export class PreviewResolver {
     const matches = (source: Document, base: string): string[] =>
       searchCandidates(source, base)
         .filter(
-          (c) => normalizeAct(c.title).toLowerCase() === normalizeAct(ref.act ?? '').toLowerCase()
+          (c) => new URL(c.url).hostname === 'sso.agc.gov.sg' && matchesAct(ref.act ?? '', c.title)
         )
         .map((c) => c.url);
     let urls = matches(doc, lookupUrl(lookup));
@@ -141,7 +142,7 @@ export class PreviewResolver {
     if (ref.kind === 'abbreviation')
       return { kind: 'Legal abbreviation', title: ref.label, text: ref.text ?? '', url: ref.url };
     if (ref.kind === 'local' && ref.target)
-      return localPreview(ref.target, ref.label, ref.url || pageUrl);
+      return localPreview(ref.target, ref.label, ref.url || pageUrl, ref.section);
     if (ref.kind === 'definition' && !ref.act)
       return {
         kind: 'Definition',
@@ -164,10 +165,8 @@ export class PreviewResolver {
     const url = new URL(sourceUrl);
     url.searchParams.set('WholeDoc', '1');
     sourceUrl = url.href;
-    const hashSection = /pr(\d+[A-Z]*)(?:-ss(\w+))?/.exec(url.hash);
     const section =
-      ref.section ||
-      (hashSection ? `${hashSection[1]}${hashSection[2] ? `(${hashSection[2]})` : ''}` : '');
+      ref.section || sectionFromAnchor(url.hash || url.searchParams.get('ProvIds') || '') || '';
     let doc = await this.statuteDocument(sourceUrl, isCurrent);
     let versionWarning = '';
     if (ref.version && !url.searchParams.has('RevDate') && !url.pathname.startsWith('/Act-Rev/')) {
@@ -204,7 +203,7 @@ export class PreviewResolver {
     const target = section ? localTarget(root, section) : undefined;
     if (section && !target)
       throw new Error('The requested provision could not be located in the retrieved SSO page.');
-    if (target?.id) finalUrl.hash = target.id;
+    if (target) finalUrl.hash = anchorName(target);
     return {
       kind: versionWarning ? 'Legislation · current text' : 'Legislation',
       title: `${summary.title}${section ? ` · section ${section}` : ''}`,
@@ -213,9 +212,8 @@ export class PreviewResolver {
         : cleanText(root.querySelector('.longTitle')) || 'Open the source to read this instrument.',
       detail: [
         versionWarning || statuteVersion(doc, sourceUrl),
-        target && section.includes('(') && sectionNumber(target)
-          ? 'Enclosing section context; no exact sub-provision anchor was found.'
-          : '',
+        target && provisionWarning(target, section),
+        ref.sectionEnd && `Partial preview. Showing section ${section} only.`,
       ]
         .filter(Boolean)
         .join(' '),
@@ -309,18 +307,7 @@ export class PreviewResolver {
         const judgment = await this.load({ kind: 'document', url: candidate.url });
         const root = judgment.querySelector('#divJudgement');
         if (!root) continue;
-        const text = cleanText(root);
-        const labels = [
-          act,
-          ...Array.from(actAliases(root))
-            .filter(([, name]) => normalizeAct(name) === act)
-            .map(([alias]) => alias),
-        ];
-        const pattern = new RegExp(
-          `\\b(?:sections?|ss?\\.?)\\s+${escapeRegex(section)}(?![\\dA-Z])(?:\\(\\w+\\))*\\s+(?:of\\s+)?(?:the\\s+)?(?:${labels.map(escapeRegex).join('|')})(?=\\s|[,.;(]|$)`,
-          'i'
-        );
-        if (!pattern.test(text)) continue;
+        if (!citesProvision(root, ref.act ?? '', section)) continue;
         const summary = pageSummary(judgment, candidate.url);
         links.push({
           title: summary.title,
@@ -345,13 +332,18 @@ export class PreviewResolver {
 }
 export function unavailablePreview(ref: Reference, error: unknown): Preview {
   let url = ref.url;
-  if (!url && ref.act)
-    url = knownActUrl(ref.act) || lookupUrl({ kind: 'statute-search', title: ref.act });
-  if (ref.kind === 'citing')
-    url = lookupUrl({
-      kind: 'case-search',
-      phrase: `"${ref.act ?? ''}" "section ${ref.section ?? ''}"`,
-    });
+  try {
+    if (ref.kind === 'citing')
+      url = lookupUrl({
+        kind: 'case-search',
+        phrase: `"${ref.act ?? ''}" "section ${ref.section ?? ''}"`,
+      });
+    else if (!url && ref.act)
+      url = knownActUrl(ref.act) || lookupUrl({ kind: 'statute-search', title: ref.act });
+  } catch {
+    // An invalid search cannot supply a fallback link.
+    url = undefined;
+  }
   return {
     kind: 'Preview unavailable',
     title: ref.label,

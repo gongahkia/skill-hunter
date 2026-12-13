@@ -1,4 +1,4 @@
-import { PreviewResolver } from '../preview';
+import { PreviewResolver, unavailablePreview } from '../preview';
 import type { Lookup, Reference } from '@/types';
 const source = 'https://sso.agc.gov.sg/Act/MDA1973?WholeDoc=1';
 const statute: Reference = {
@@ -254,4 +254,75 @@ it('checks the cited edition before retrying an incomplete current document', as
   expect(result.text).toContain('Historical provision text.');
   expect(result.url).toContain('RevDate=20211231');
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('checks the year and declared aliases when verifying citing judgments', async () => {
+  const references = [
+    's 5 of the Arbitration Act 1996.',
+    'Arbitration Act 1996 (c 23) (“the English Act”). Section 5 of the English Act.',
+    'Arbitration Act 2001 (“AA”). Section 5(2) of the AA.',
+    's 5 of the Arbitration Act.',
+    's 5 of the Arbitration Act 2001.',
+  ];
+  mockFetch((lookup) => {
+    if (lookup.kind === 'case-search')
+      return references
+        .map((_, i) => '<a href="/gd/s/2024_SGCA_' + i + '">Case ' + i + '</a>')
+        .join('');
+    if (lookup.kind !== 'document') throw Error('Expected a judgment');
+    const index = Number(lookup.url.split('_').pop());
+    return '<div id="divJudgement"><p>' + references[index] + '</p></div>';
+  });
+  const result = await new PreviewResolver().resolve(
+    { kind: 'citing', label: '5', act: 'Arbitration Act 2001', section: '5' },
+    source
+  );
+  expect(result.links?.map((link) => link.url.split('_').pop())).toEqual(['2', '3', '4']);
+});
+it('does not throw when an invalid search has no usable fallback link', () => {
+  expect(
+    unavailablePreview(
+      { kind: 'statute', label: 's 5', act: 'x'.repeat(500) },
+      Error('Unable to search')
+    )
+  ).toMatchObject({ kind: 'Preview unavailable', text: 'Unable to search', url: undefined });
+});
+
+it('retains an explicit revision and named subsection when loading a linked provision', async () => {
+  const historical = source + '&RevDate=19991231#pr5-ps2-';
+  const send = mockFetch(
+    () =>
+      '<div id="legisContent"><h2 id="pr5-he-">Heading</h2>' +
+      '<p>(1) Earlier text</p><a name="pr5-ps2-"></a><p>(2) Dated wording</p>' +
+      '<a name="pr5-ps3-"></a><p>(3) Other text</p></div>'
+  );
+  const preview = await new PreviewResolver().resolve(
+    { kind: 'statute', label: 'original provision', url: historical },
+    source
+  );
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith({
+    action: 'lookup',
+    lookup: { kind: 'document', url: historical },
+  });
+  expect(preview).toMatchObject({ url: historical, text: '(2) Dated wording' });
+  expect(preview.detail).toContain('19991231');
+});
+
+it('makes the limit explicit when only the first of two cited sections is shown', async () => {
+  mockFetch(
+    () =>
+      '<div id="legisContent"><h2 id="pr5-he-">First section</h2><p>First text</p><h2 id="pr6-he-">Second section</h2><p>Second text</p></div>'
+  );
+  const preview = await new PreviewResolver().resolve({ ...statute, sectionEnd: '6' }, source);
+  expect(preview.text).toContain('First text');
+  expect(preview.text).not.toContain('Second text');
+  expect(preview.detail).toMatch(/section 5 only/i);
+});
+
+it('requires the printed year when searching for an unknown Act', async () => {
+  mockFetch(() => '<a href="/Act/Other2000">Other Act 2000</a>');
+  await expect(
+    new PreviewResolver().resolve({ ...statute, url: undefined, act: 'Other Act 1999' }, source)
+  ).rejects.toThrow('unique title match');
 });

@@ -1,82 +1,104 @@
-import { cleanText, sectionContext, sectionNumber } from './sources';
+import { cleanText, indexSource, sectionNumber, type Scope } from './sources';
+import { finish, INDEX_BATCH_SIZE } from './batches';
 export interface ScopedDefinition {
   term: string;
   text: string;
   scope: string;
 }
 
-function partAt(el: Element, root: Element): string {
-  let part = '';
-  for (const heading of Array.from(root.querySelectorAll('.partHdr, .partNo'))) {
-    if (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) break;
-    part = cleanText(heading);
-  }
-  return part;
-}
 export function extractDefinitions(root: Element): ScopedDefinition[] {
+  return finish(definitionBatches(root));
+}
+
+export function* definitionBatches(root: Element) {
   const result: ScopedDefinition[] = [];
   let intro = '',
     section = '',
     part = '';
+  let scope = '';
   let excluded: Element | null = null;
-  // read introductions in source order, including text around nested definition tables.
   const walker = root.ownerDocument.createTreeWalker(
     root,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    {
-      acceptNode: (node) =>
-        excluded?.contains(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
-    }
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
   );
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    if (node instanceof Text) {
-      intro += node.data;
-      continue;
-    }
-    if (!(node instanceof Element)) continue;
+  let visited = 0;
+  // jump over sections with no definitions. only read text leading up to a definition.
+  for (const node of root.querySelectorAll('.partHdr, .partNo, .def, [id^="pr" i]')) {
+    if (++visited % INDEX_BATCH_SIZE === 0) yield;
+    if (excluded?.contains(node)) continue;
     if (node.matches('.partHdr, .partNo')) {
       part = cleanText(node);
-      intro = '';
+      intro = scope = '';
+      walker.currentNode = node;
       continue;
     }
     const heading = sectionNumber(node);
-    if (heading && (/-he-$/i.test(node.id) || node.matches('[class*="prov"][class*="Hdr"]'))) {
+    const boundary =
+      heading && (/-he-$/i.test(node.id) || node.matches('[class*="prov"][class*="Hdr"]'));
+    if (boundary) {
       section = heading;
-      intro = '';
-      excluded = node;
-      continue;
-    }
-    if (!node.matches('.def')) {
-      if (node.matches('div,p,br,td,th,tr,li,section')) intro += ' ';
-      continue;
-    }
+      intro = scope = '';
+    } else if (node.matches('.def')) {
+      while (walker.nextNode() && walker.currentNode !== node) {
+        if (++visited % INDEX_BATCH_SIZE === 0) yield;
+        const current = walker.currentNode;
+        if (current instanceof Text) intro += current.data;
+        else if (current instanceof Element && current.matches('div,p,br,td,th,tr,li,section'))
+          intro += ' ';
+      }
+    } else continue;
     excluded = node;
+    walker.currentNode = node;
+    while (walker.lastChild()) continue;
+    if (boundary) continue;
     const text = cleanText(node);
     const term = /^[“"]([^”"]+)[”"]/.exec(text)?.[1];
     if (!term) continue;
-    intro = intro.replace(/\s+/g, ' ').trim();
-    let scope = 'act';
-    if (/\b(?:this section|this regulation)\b/i.test(intro)) scope = `section:${section}`;
-    else if (/\bthis Part\b/i.test(intro)) scope = `part:${part}`;
-    else if (!/\b(?:this Act|these Regulations|these Rules|this Order)\b/i.test(intro)) continue;
-    result.push({ term, text, scope });
+    const introductions = intro
+      .replace(/\s+/g, ' ')
+      .match(
+        /\b(?:this section|this regulation|this Part|this Act|these Regulations|these Rules|this Order)\b/gi
+      );
+    intro = '';
+    const latest = introductions?.pop()?.toLowerCase();
+    if (latest === 'this section' || latest === 'this regulation') scope = 'section:' + section;
+    else if (latest === 'this part') scope = 'part:' + part;
+    else if (latest) scope = 'act';
+    if (scope) result.push({ term, text, scope });
   }
   return result;
 }
+
+export function indexDefinitions(definitions: ScopedDefinition[]) {
+  const terms = new Map<string, Map<string, ScopedDefinition | null>>();
+  for (const definition of definitions) {
+    const key = definition.term.toLocaleLowerCase();
+    let scopes = terms.get(key);
+    if (!scopes) {
+      scopes = new Map<string, ScopedDefinition | null>();
+      terms.set(key, scopes);
+    }
+    const prior = scopes.get(definition.scope);
+    // a conflict in a nearer scope must also mask a broader definition.
+    if (prior === undefined) scopes.set(definition.scope, definition);
+    else if (prior?.text !== definition.text) scopes.set(definition.scope, null);
+  }
+  return terms;
+}
+
 export function definitionFor(
   term: string,
   el: Element,
   root: Element,
-  defs: ScopedDefinition[]
+  definitions: ScopedDefinition[] | ReturnType<typeof indexDefinitions>,
+  context: Scope = indexSource(root).scopeAt(el)
 ): ScopedDefinition | undefined {
-  const scopes = [`section:${sectionContext(el)}`, `part:${partAt(el, root)}`, 'act'];
-  for (const scope of scopes) {
-    const matches = defs.filter(
-      (d) => d.scope === scope && d.term.toLocaleLowerCase() === term.toLocaleLowerCase()
-    );
-    if (matches.length)
-      return new Set(matches.map((d) => d.text)).size === 1 ? matches[0] : undefined;
+  const index = Array.isArray(definitions) ? indexDefinitions(definitions) : definitions;
+  const scopes = index.get(term.replace(/\s+/g, ' ').toLocaleLowerCase());
+  if (!scopes) return undefined;
+  for (const scope of ['section:' + context.section, 'part:' + context.part, 'act']) {
+    const found = scopes.get(scope);
+    if (found !== undefined) return found ?? undefined;
   }
   return undefined;
 }

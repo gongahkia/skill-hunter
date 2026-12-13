@@ -17,6 +17,22 @@ export function isSupportedUrl(value: string): boolean {
     return false;
   }
 }
+
+function normalizedQuery(url: URL): string {
+  const params = new URLSearchParams(url.search);
+  params.sort();
+  return params.toString();
+}
+export function sameVersion(a: string, b: string): boolean {
+  const x = new URL(a),
+    y = new URL(b);
+  return (
+    x.origin === y.origin &&
+    x.pathname.toLowerCase() === y.pathname.toLowerCase() &&
+    normalizedQuery(x) === normalizedQuery(y)
+  );
+}
+
 export function lookupUrl(lookup: Lookup): string {
   if (lookup.kind === 'rendered') return lookupUrl(lookup.resource);
   if (lookup.kind === 'statute-catalogue') return 'https://sso.agc.gov.sg/Act';

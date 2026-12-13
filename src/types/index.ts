@@ -46,6 +46,7 @@ export interface Reference {
   label: string;
   url?: string;
   section?: string;
+  sectionEnd?: string;
   act?: string;
   version?: string;
   text?: string;

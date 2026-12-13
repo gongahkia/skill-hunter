@@ -1,23 +1,10 @@
+import { sameVersion } from './network';
 import type { FetchResponse } from '@/types';
 import { isSourcePage } from '@/core/sourceSnapshot';
 import { isSectionReference } from '@/core/sources';
 
 /** A single temporary inactive tab at a time; existing matching tabs are never closed. */
 let rendering = Promise.resolve();
-function normalizedQuery(url: URL): string {
-  const params = new URLSearchParams(url.search);
-  params.sort();
-  return params.toString();
-}
-function sameVersion(a: string, b: string): boolean {
-  const x = new URL(a),
-    y = new URL(b);
-  return (
-    x.origin === y.origin &&
-    x.pathname.toLowerCase() === y.pathname.toLowerCase() &&
-    normalizedQuery(x) === normalizedQuery(y)
-  );
-}
 export async function renderedSource(url: string, section?: string): Promise<FetchResponse> {
   if (!isSourcePage(url) || new URL(url).hostname !== 'sso.agc.gov.sg')
     return { ok: false, error: 'Unsupported rendered source' };
