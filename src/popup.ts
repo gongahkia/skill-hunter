@@ -4,7 +4,7 @@
 
 import type { ChromeMessage, ChromeMessageResponse, PageSummary } from '@/types';
 import { ENABLED_KEY } from '@/utils/constants';
-import { handleError } from '@/utils/errorHandler';
+import { isSupportedUrl } from '@/utils/network';
 import { logger } from '@/utils/logger';
 
 const popupLogger = logger.withContext('popup');
@@ -25,27 +25,18 @@ function setButton(state: ButtonState, label: string): void {
   if (!(btn instanceof HTMLButtonElement)) return;
   btn.dataset.state = state;
   btn.textContent = label;
-  btn.disabled = state !== 'ready';
+  btn.disabled = state === 'loading' || state === 'unsupported';
 }
 
-async function getActiveTabId(): Promise<number | null> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab?.id ?? null;
-}
-
-async function sendMessageToActiveTab(message: ChromeMessage): Promise<ChromeMessageResponse> {
+async function sendToTab(
+  tabId: number,
+  message: ChromeMessage
+): Promise<ChromeMessageResponse | undefined> {
   try {
-    const tabId = await getActiveTabId();
-    if (!tabId) {
-      return { status: 'error', error: 'No active tab available.' };
-    }
     return await chrome.tabs.sendMessage(tabId, message);
-  } catch (error) {
-    handleError(error, 'popup.sendMessageToActiveTab');
-    return {
-      status: 'unsupported_page',
-      error: 'Open an SSO legislation or eLitigation judgment page.',
-    };
+  } catch {
+    // A tab without the extension's content script cannot supply a page summary.
+    return { status: 'unsupported_page' };
   }
 }
 
@@ -113,32 +104,42 @@ function renderEmptyProperties(reason: string): void {
 async function checkPageEligibility(): Promise<void> {
   setButton('loading', 'Checking current tab…');
 
-  const eligibility = await sendMessageToActiveTab({ action: 'check_supported_page' });
-  if (eligibility.status !== 'success') {
-    renderEmptyProperties('No supported page detected');
-    setButton('unsupported', 'Open SSO or an eLitigation judgment');
-    return;
-  }
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id === undefined) {
+      renderEmptyProperties('No active tab');
+      setButton('unsupported', 'Open SSO or an eLitigation judgment');
+      return;
+    }
+    const eligibility = await sendToTab(tab.id, { action: 'check_supported_page' });
+    if (eligibility?.status === 'unsupported_page' || eligibility?.supportedPage === false) {
+      renderEmptyProperties('Unsupported page');
+      setButton('unsupported', 'Open SSO or an eLitigation judgment');
+      return;
+    }
+    if (eligibility?.status !== 'success' || !eligibility.supportedPage) {
+      renderEmptyProperties('Page check unavailable');
+      setButton('error', 'Could not check the tab. Retry');
+      return;
+    }
 
-  if (!eligibility.supportedPage) {
-    renderEmptyProperties('Unsupported page');
-    setButton('unsupported', 'Open SSO or an eLitigation judgment');
-    return;
-  }
+    const response = await sendToTab(tab.id, { action: 'get_page_summary' });
+    const summary = response?.pageSummary;
+    if (response?.status !== 'success' || !summary || !isSupportedUrl(summary.sourceUrl)) {
+      renderEmptyProperties('Metadata unavailable');
+      setButton('error', 'Could not read page details. Retry');
+      return;
+    }
 
-  const summaryResponse = await sendMessageToActiveTab({ action: 'get_page_summary' });
-  if (summaryResponse.status === 'success' && summaryResponse.pageSummary) {
-    renderPageSummary(summaryResponse.pageSummary);
+    renderPageSummary(summary);
     const settings = await chrome.storage.local.get(ENABLED_KEY);
     setButton(
       'ready',
       settings[ENABLED_KEY] === true ? 'Disable inline previews' : 'Enable inline previews'
     );
-    return;
+  } catch {
+    setButton('error', 'Could not load preview settings. Retry');
   }
-
-  renderEmptyProperties('Metadata unavailable');
-  setButton('error', summaryResponse.error ?? 'Could not read page metadata');
 }
 
 function registerGlobalErrorListeners(): void {
@@ -170,6 +171,10 @@ function initialize(): void {
 
   toggleButton.addEventListener('click', () => {
     if (toggleButton.disabled) return;
+    if (toggleButton.dataset.state === 'error') {
+      void checkPageEligibility();
+      return;
+    }
     void (async () => {
       setButton('loading', 'Updating…');
       try {
@@ -178,7 +183,7 @@ function initialize(): void {
         await chrome.storage.local.set({ [ENABLED_KEY]: next });
         setButton('ready', next ? 'Disable inline previews' : 'Enable inline previews');
       } catch {
-        setButton('error', 'Could not save preview setting');
+        setButton('error', 'Could not save preview setting. Retry');
       }
     })();
   });
