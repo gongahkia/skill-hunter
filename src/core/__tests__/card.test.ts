@@ -75,3 +75,85 @@ it('does not reopen after a pending remote response arrives following dismissal'
   await Promise.resolve();
   expect((shadow.querySelector('.card') as HTMLElement).hidden).toBe(true);
 });
+
+it('opens on a native link focus and returns to the original link without intercepting Enter', async () => {
+  const link = document.querySelector('a') as HTMLAnchorElement;
+  link.focus();
+  await Promise.resolve();
+  expect((shadow.querySelector('.card') as HTMLElement).hidden).toBe(false);
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  link.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(false);
+  link.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  const close = shadow.querySelector('button') as HTMLButtonElement;
+  expect(shadow.activeElement).toBe(close);
+  close.click();
+  expect(document.activeElement).toBe(link);
+  expect((shadow.querySelector('.card') as HTMLElement).hidden).toBe(true);
+});
+
+it('cancels a pending hover on Escape and still opens on subsequent pointer entry', async () => {
+  jest.useFakeTimers();
+  try {
+    const trigger = document.querySelector('p [data-skill-hunter-reference]') as HTMLElement;
+    const enter = () => trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    const panel = shadow.querySelector('.card') as HTMLElement;
+    enter();
+    await jest.advanceTimersByTimeAsync(100);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await jest.advanceTimersByTimeAsync(300);
+    expect(panel.hidden).toBe(true);
+    enter();
+    await jest.advanceTimersByTimeAsync(260);
+    expect(panel.hidden).toBe(false);
+    trigger.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+    await jest.advanceTimersByTimeAsync(250);
+    expect(panel.hidden).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+it('closes an outstanding preview when the active trigger is removed', async () => {
+  const trigger = document.querySelector('p [data-skill-hunter-reference]') as HTMLElement;
+  trigger.focus();
+  trigger.remove();
+  await Promise.resolve();
+  expect((shadow.querySelector('.card') as HTMLElement).hidden).toBe(true);
+});
+
+it('keeps a keyboard preview visible while the browser scrolls its trigger into view', async () => {
+  const trigger = document.querySelector('p [data-skill-hunter-reference]') as HTMLElement;
+  trigger.focus();
+  await Promise.resolve();
+  const panel = shadow.querySelector('.card') as HTMLElement;
+  document.dispatchEvent(new Event('scroll'));
+  expect(panel.hidden).toBe(false);
+  window.dispatchEvent(new Event('resize'));
+  expect(panel.hidden).toBe(false);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(panel.hidden).toBe(true);
+});
+
+it('dismisses a mouse preview without moving keyboard focus to the hovered link', async () => {
+  jest.useFakeTimers();
+  try {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    const link = document.querySelector('a') as HTMLAnchorElement;
+    const panel = shadow.querySelector('.card') as HTMLElement;
+    link.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    await jest.advanceTimersByTimeAsync(260);
+    expect(panel.hidden).toBe(false);
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    input.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement === input).toBe(true);
+    link.focus();
+    await Promise.resolve();
+    expect(panel.hidden).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});

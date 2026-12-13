@@ -35,12 +35,12 @@ export class HoverCard {
     document.addEventListener('focusout', this.out, options);
     document.addEventListener('keydown', this.key, options);
     document.addEventListener('click', this.click, options);
-    document.addEventListener('scroll', this.dismissOnScroll, {
+    document.addEventListener('scroll', this.onViewportChange, {
       ...options,
       capture: true,
       passive: true,
     });
-    window.addEventListener('resize', this.dismissOnScroll, options);
+    window.addEventListener('resize', this.onViewportChange, options);
     this.card.addEventListener('pointerenter', () => window.clearTimeout(this.hideTimer), options);
     this.card.addEventListener('pointerleave', () => this.scheduleHide(), options);
     this.card.addEventListener('focusin', () => window.clearTimeout(this.hideTimer), options);
@@ -63,7 +63,13 @@ export class HoverCard {
     );
   }
   private target(event: Event): Element | null {
-    return event.target instanceof Element ? event.target.closest(`[${ANNOTATION_ATTR}]`) : null;
+    if (!(event.target instanceof Element)) return null;
+    const selector = `[${ANNOTATION_ATTR}]`;
+    return (
+      event.target.closest(selector) ??
+      event.target.closest('a[href]')?.querySelector(selector) ??
+      null
+    );
   }
   private over = (event: PointerEvent): void => {
     const target = this.target(event);
@@ -91,9 +97,10 @@ export class HoverCard {
     this.hideTimer = window.setTimeout(() => this.hide(), 220);
   }
   private key = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && !this.card.hidden) {
-      event.preventDefault();
-      this.hide(true);
+    if (event.key === 'Escape') {
+      if (!this.card.hidden && this.target(event)) event.preventDefault();
+      // Only the card's own Escape handler needs to return focus to its trigger.
+      this.hide();
       return;
     }
     const target = this.target(event);
@@ -114,8 +121,21 @@ export class HoverCard {
     }
     if (!target && !event.composedPath().includes(this.host)) this.hide();
   };
-  private dismissOnScroll = (event: Event): void => {
-    if (!event.composedPath().includes(this.host)) this.hide();
+  private onViewportChange = (event: Event): void => {
+    if (event.composedPath().includes(this.host)) return;
+    const target = this.active;
+    const trigger = target?.closest('a[href]') ?? target;
+    // Keyboard focus can start a smooth scroll before a reference is in view.
+    if (target && (document.activeElement === trigger || this.shadow.activeElement)) {
+      const rect = target.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) this.scheduleHide();
+      else {
+        window.clearTimeout(this.hideTimer);
+        this.position(target);
+      }
+      return;
+    }
+    this.hide();
   };
   private async show(target: Element, focus = false): Promise<void> {
     const ref = this.annotations.reference(target);
@@ -136,7 +156,11 @@ export class HoverCard {
     } catch (error) {
       preview = unavailablePreview(ref, error);
     }
-    if (sequence !== this.sequence || !target.isConnected) return;
+    if (sequence !== this.sequence) return;
+    if (!target.isConnected) {
+      this.hide();
+      return;
+    }
     const hadFocus = !!this.shadow.activeElement;
     this.render(preview, ref);
     this.position(target);
@@ -214,13 +238,21 @@ export class HoverCard {
     window.clearTimeout(this.hideTimer);
     ++this.sequence;
     this.card.hidden = true;
-    const target = this.active;
+    const target = this.active?.closest('a[href]') ?? this.active;
     this.active = null;
     if (returnFocus && target instanceof HTMLElement) {
       this.returningFocus = true;
       target.focus();
       this.returningFocus = false;
     }
+  }
+  setScanning(scanning: boolean): void {
+    this.host.toggleAttribute('data-scanning', scanning);
+  }
+  refresh(): void {
+    if (!this.active) return;
+    if (!this.active.isConnected || !this.annotations.reference(this.active)) this.hide();
+    else void this.show(this.active, !!this.shadow.activeElement);
   }
   destroy(): void {
     this.hide();

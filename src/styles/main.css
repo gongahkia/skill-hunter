@@ -1,8 +1,6 @@
 :host {
   all: initial;
-  position: fixed;
-  inset: 0;
-  z-index: 2147483647;
+  display: contents;
   pointer-events: none;
   color-scheme: light dark;
 }
@@ -11,10 +9,12 @@
 }
 .card {
   pointer-events: auto;
+  z-index: 2147483647;
   position: fixed;
   width: min(430px, calc(100vw - 24px));
   max-height: min(440px, calc(100vh - 24px));
   overflow: auto;
+  overflow-wrap: anywhere;
   padding: 16px;
   border: 1px solid #e6e6e6;
   border-radius: 10px;
