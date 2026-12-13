@@ -30,8 +30,11 @@ jobs:
       - name: Type check
         run: npm run type-check
 
-      - name: Run tests
-        run: npm test -- --runInBand
+      - name: Run tests with coverage
+        run: npm test -- --runInBand --coverage
+
+      - name: Test Firefox packaging
+        run: npm run test:firefox
 
       - name: Test Safari packaging
         run: npm run test:safari
@@ -39,11 +42,11 @@ jobs:
       - name: Test audit configuration and result classification
         run: npm run test:audit
 
-      - name: Build shared extension and validate Safari resources
-        run: npm run build:safari
+      - name: Build shared extension and package Firefox extension and source
+        run: make firefox-submit-prep FIREFOX_ARTIFACTS_DIR=build/firefox
 
-      - name: Package Firefox source archive
-        run: make firefox-source-package
+      - name: Stage and validate Safari resources
+        run: python3 scripts/prepare_safari.py
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -52,4 +55,4 @@ jobs:
           path: |
             dist
             build/safari-extension
-            submission/firefox/artifacts
+            build/firefox

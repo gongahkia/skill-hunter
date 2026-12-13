@@ -8,6 +8,7 @@
     "build": "webpack --mode production",
     "build:safari": "npm run build && python3 scripts/prepare_safari.py",
     "test": "jest",
+    "test:firefox": "python3 -m unittest discover -s scripts/tests -p 'test_firefox*.py'",
     "test:safari": "python3 -m unittest discover -s scripts/tests -p 'test_safari*.py'",
     "test:audit": "python3 -m unittest discover -s scripts/tests -p 'test_audit*.py'",
     "audit:sites": "npm run build && python3 scripts/audit_sites.py",
@@ -18,7 +19,7 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,css,html}\"",
     "type-check": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "ci": "npm run lint && npm run type-check && npm test -- --runInBand && npm run test:safari && npm run test:audit && npm run build:safari && make firefox-source-package"
+    "ci": "npm run lint && npm run type-check && npm test -- --runInBand --coverage && npm run test:firefox && npm run test:safari && npm run test:audit && make firefox-submit-prep && python3 scripts/prepare_safari.py"
   },
   "keywords": [
     "browser-extension",
