@@ -76,8 +76,7 @@ package: build
 
 # Package the Firefox add-on artifact for AMO upload
 firefox-package: build
-	mkdir -p $(FIREFOX_ARTIFACTS_DIR)
-	cd dist && zip -r ../$(FIREFOX_PACKAGE) .
+	python3 scripts/package_firefox.py $(FIREFOX_PACKAGE)
 
 # Package readable source for Firefox review
 firefox-source-package:
