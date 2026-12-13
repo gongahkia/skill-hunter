@@ -1,0 +1,59 @@
+{
+  "live": [
+    {
+      "id": "penal-code",
+      "url": "https://sso.agc.gov.sg/Act/PC1871?WholeDoc=1",
+      "required_section": "512",
+      "probes": [
+        { "label": "section 301(1)", "kind": "Cross-reference" },
+        { "label": "section 377BG", "kind": "Cross-reference" },
+        { "label": "section 139", "kind": "Cross-reference" }
+      ]
+    },
+    {
+      "id": "companies",
+      "url": "https://sso.agc.gov.sg/Act/CoA1967?WholeDoc=1",
+      "required_section": "411",
+      "probes": [
+        { "label": "section 175", "kind": "Cross-reference" },
+        { "label": "section 194(2)", "kind": "Cross-reference", "starts_with": "(2)" }
+      ]
+    },
+    {
+      "id": "criminal-procedure",
+      "url": "https://sso.agc.gov.sg/Act/CPC2010?WholeDoc=1",
+      "required_section": "429",
+      "probes": [
+        { "label": "section 247", "kind": "Cross-reference" },
+        { "label": "section 29(4)", "kind": "Cross-reference", "starts_with": "(4)" }
+      ]
+    },
+    {
+      "id": "insolvency",
+      "url": "https://sso.agc.gov.sg/Act/IRDA2018?WholeDoc=1",
+      "required_section": "527",
+      "probes": [
+        { "label": "section 94(3)", "kind": "Cross-reference", "starts_with": "(3)" },
+        { "label": "section 203(3)", "kind": "Cross-reference", "starts_with": "(3)" }
+      ]
+    },
+    {
+      "id": "securities",
+      "url": "https://sso.agc.gov.sg/Act/SFA2001?WholeDoc=1",
+      "required_section": "341",
+      "probes": [
+        { "label": "section 99D", "kind": "Cross-reference" },
+        { "label": "section 137J(1)", "kind": "Cross-reference" }
+      ]
+    },
+    {
+      "id": "income-tax",
+      "url": "https://sso.agc.gov.sg/Act/ITA1947?WholeDoc=1",
+      "required_section": "108",
+      "probes": [
+        { "label": "section 5", "kind": "Cross-reference" },
+        { "label": "section 37D(1A)", "kind": "Cross-reference", "starts_with": "(1A)" }
+      ]
+    }
+  ]
+}

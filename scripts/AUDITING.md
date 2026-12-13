@@ -11,7 +11,8 @@ make audit
 
 `audit-fixtures` runs offline regression pages through the compiled content
 script with simulated extension APIs. It checks nested definitions, later Parts,
-plain headings, pointer hovers, source preservation and disabling previews.
+plain headings, exact subsection previews, pointer hovers, nested table spacing,
+source preservation and disabling previews.
 It does not test an installed extension or access to official websites.
 
 `audit` loads the actual `dist/` extension into an isolated Chromium profile and
@@ -30,6 +31,14 @@ The test pages cover:
 | Voltas v York, 2024 SGCA 12 | Case citations, statutory pinpoints and cited editions |
 | L W Infrastructure, 2013 SGHC 264 | Legacy headers and SLR citation searches |
 
+A target can require a late section with `required_section`. The Penal Code
+check waits for section 512, the end of loading and all listed content anchors,
+including those after the last numbered section. An incomplete load is `unavailable`.
+This is a check on loading progress. Individual hovers still sample the page.
+The two judgments list known false matches in `forbidden_labels`. A probe's
+`starts_with` checks where a preview begins, so an enclosing section cannot
+pass just because it contains the requested subsection further down.
+
 ## Selected pages and captures
 
 After `make build`, run individual targets or save rendered source for debugging:
@@ -39,6 +48,20 @@ python3 scripts/audit_sites.py --only voltas --only legacy-judgment
 python3 scripts/audit_sites.py --only consumer-protection --capture-html
 python3 scripts/audit_sites.py --headed --profile build/audit/browser-profile
 ```
+
+For a separate long-page pass, run the Penal Code, Companies Act, Criminal
+Procedure Code, Insolvency, Restructuring and Dissolution Act, Securities and
+Futures Act and Income Tax Act together. Each target requires a late section
+and checks at least two local previews.
+
+```sh
+python3 scripts/audit_sites.py --targets scripts/audit_long_statutes.json --timeout 120
+```
+
+The auditor waits for annotation batches to finish before inspecting the
+references. `annotation_ready_seconds` measures the time from enabling previews
+to receiving the annotated snapshot, including WebDriver and polling overhead.
+Compare repeated runs at the same window size on the same source text hash.
 
 Use `--browser /path/to/chromium` and `--driver /path/to/chromedriver` when the
 executables are not on PATH. Regular Google Chrome and Edge have removed the
@@ -64,7 +87,7 @@ include the matching definition's markup and the start of its enclosing cell.
 | `passed` | The configured checks completed successfully |
 | `failed` | A required reference, preview, preservation check or browser operation failed |
 | `blocked` | The source document or preview explicitly reported an access block |
-| `unavailable` | A preview source could not be read, without proof of an access block |
+| `unavailable` | The page failed to load, was incomplete or a preview source could not be read without an explicit access block |
 
 A failed check is evidence to investigate, not proof that the extension caused
 the problem. Website changes can also invalidate probe expectations. These are

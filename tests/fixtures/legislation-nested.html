@@ -1,6 +1,13 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8"><title>Nested legislation fixture</title></head>
+  <head>
+    <meta charset="utf-8"><title>Nested legislation fixture</title>
+    <style>
+      .p2_1 > tbody > tr > td { padding: 0.05in 0; }
+      .p2_1:first-child > tbody > tr > td { padding-top: 0.1in; padding-bottom: 0.05in; }
+      .p2_1:last-child > tbody > tr > td { padding-top: 0.05in; padding-bottom: 0.1in; }
+    </style>
+  </head>
   <body>
     <div id="legisContent">
       <table>
@@ -20,7 +27,19 @@
         <tr><td class="partHdr">OTHER PROVISIONS</td></tr>
         <tr><td class="prov2Hdr" id="pr3-">Supplier duties</td></tr>
         <tr><td class="prov2Txt">A supplier provides fixture goods.</td></tr>
+        <tr><td class="pTxt">A supplier must comply with section&nbsp;8(10).
+          <table class="p2_1"><tr><td>(i)</td><td>First table</td></tr></table>
+          <table><tr><td>Continuation</td></tr></table>
+        </td></tr>
+        <tr><td class="pTxt">A supplier may appoint an agent.
+          <table class="p2_1"><tr><td>(i)</td><td>Only table</td></tr></table>
+        </td></tr>
         <tr><td class="prov2Hdr" id="pr8-">Voluntary compliance agreement</td></tr>
+        <tr><td class="prov1Txt"><strong>8.</strong><a name="pr8-ps1-"></a>
+          <span class="prov2TxtIL">—(1) First subsection.</span>
+          <a name="pr8-ps10-"></a><table><tr><td class="prov2Txt">(10) Specific fixture requirement.</td></tr></table>
+          <a name="pr8-ps11-"></a><table><tr><td class="prov2Txt">(11) Following subsection.</td></tr></table>
+        </td></tr>
       </table>
     </div>
   </body>

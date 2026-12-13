@@ -24,8 +24,19 @@ from safari_browser_smoke import WebDriver
 
 
 SNAPSHOT = """
+if (document.querySelector('#skill-hunter-previews[data-scanning]')) return {scanning:true};
 const root = document.querySelector('#legisContent, #divJudgement');
 if (!root) return {root:false,title:document.title,body:document.body?.innerText.slice(0,1200)};
+const ids = new Set(Array.from(root.querySelectorAll('[id]'), el=>el.id));
+const sections = Array.from(ids).filter(id=>/^pr\\d+[A-Z]*-(?:he-)?$/i.test(id));
+if (arguments[1]) {
+    const section = 'pr' + arguments[1] + '-';
+    const missing = Array.from(document.querySelectorAll('#toc a[href^="#"]'), a=>a.getAttribute('href').slice(1))
+        .filter(id=>id && id!=='top' && !ids.has(id));
+    const loading = !!root.querySelector('.ajax-loading');
+    if (loading || missing.length || (!ids.has(section) && !ids.has(section+'he-')))
+        return {root:true,section_loaded:false,last_section:sections.at(-1),loading,missing:missing.slice(0,10)};
+}
 if (arguments[0]) window.__skillHunterAuditElements = [root, ...root.querySelectorAll('*')];
 const groups = new Map();
 root.querySelectorAll('[data-skill-hunter-reference]').forEach(el => {
@@ -41,7 +52,8 @@ return {
     references:Array.from(groups, ([id,label]) => ({id,label:label.replace(/\\s+/g,' ').trim()})),
     heading_annotations:root.querySelectorAll('[class*="prov"][class*="Hdr"] [data-skill-hunter-reference]').length,
     definition_count:root.querySelectorAll('.def').length,
-    section_anchors:Array.from(root.querySelectorAll('[id]')).map(el=>el.id).filter(id=>/^pr\\d+[A-Z]*-(?:he-)?$/i.test(id)).slice(0,12)
+    section_anchors:sections.slice(0,12), last_section:sections.at(-1),
+    section_loaded:true
 };
 """
 CARD = """function() {
@@ -91,6 +103,11 @@ def load_targets(path, fixtures, only):
                 raise ValueError(f"Missing or unsafe fixture: {target['fixture']}")
         elif not supported_url(target.get("url", "")):
             raise ValueError(f"Unsupported audit URL: {target.get('url')}")
+        if "required_section" in target and not re.fullmatch(r"\d+[A-Z]*", str(target["required_section"])):
+            raise ValueError(f"Invalid required section for {identifier}")
+        forbidden = target.get("forbidden_labels", [])
+        if not isinstance(forbidden, list) or not all(isinstance(label, str) and label.strip() for label in forbidden):
+            raise ValueError(f"Invalid forbidden labels for {identifier}")
         probes = target.get("probes", [])
         if not isinstance(probes, list) or len(probes) > 8 or not all(isinstance(probe, dict) for probe in probes):
             raise ValueError(f"Expected at most 8 probes for {identifier}")
@@ -106,6 +123,8 @@ def load_targets(path, fixtures, only):
                 raise ValueError(f"Invalid preview kind for {identifier}")
             if not isinstance(probe.get("contains", []), list) or not all(isinstance(text, str) for text in probe.get("contains", [])):
                 raise ValueError(f"Expected text fragments must be strings for {identifier}")
+            if "starts_with" in probe and not isinstance(probe["starts_with"], str):
+                raise ValueError(f"Expected a preview text prefix for {identifier}")
             if "after" in probe and not isinstance(probe["after"], str):
                 raise ValueError(f"Expected a CSS boundary selector for {identifier}")
     if only:
@@ -122,11 +141,15 @@ def normal(value):
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
-def blocked_document(snapshot):
+def document_error(snapshot):
     if snapshot.get("root"):
-        return False
+        return None
     text = f"{snapshot.get('title', '')} {snapshot.get('body', '')}"
-    return bool(re.search(r"403\s*(?:error|forbidden)|access denied|request blocked|verify you are human|captcha", text, re.I))
+    if re.search(r"403\s*(?:error|forbidden)|HTTP\s+(?:ERROR\s+)?403\b|access denied|request blocked|verify you are human|captcha", text, re.I):
+        return "blocked"
+    if re.search(r"\bHTTP\s+ERROR\s+\d{3}\b|\bERR_[A-Z_]+\b", text, re.I):
+        return "unavailable"
+    return None
 
 
 def preview_status(card, probe):
@@ -138,6 +161,8 @@ def preview_status(card, probe):
     if not card.get("title", "").strip() or not card["text"].strip() or (kinds and not any(card["kind"].startswith(kind) for kind in kinds)):
         return "failed"
     if not all(normal(text) in normal(card["text"]) for text in probe.get("contains", [])):
+        return "failed"
+    if not normal(card["text"]).startswith(normal(probe.get("starts_with", ""))):
         return "failed"
     if any(urlsplit(link).scheme != "https" for link in card.get("links", [])):
         return "failed"
@@ -220,11 +245,14 @@ class AuditBrowser:
             self.set_enabled(False)
             self.driver.request("/url", {"url": target["url"]})
         previous, stable_since = None, time.monotonic()
+        deadline = stable_since + self.timeout
         def ready_source():
             nonlocal previous, stable_since
-            snapshot = self.driver.js(SNAPSHOT, False)
-            if blocked_document(snapshot):
+            snapshot = self.driver.js(SNAPSHOT, False, target.get("required_section"))
+            if document_error(snapshot):
                 return snapshot
+            if snapshot.get("section_loaded") is False:
+                return snapshot if time.monotonic() >= deadline else None
             if not snapshot.get("root") or not snapshot.get("text", "").strip():
                 return None
             if snapshot["text"] != previous:
@@ -263,8 +291,9 @@ class AuditBrowser:
         if not found:
             raise RuntimeError("The annotated reference disappeared")
         previous, stable_since = None, time.monotonic()
+        repositioned = False
         def settled_point():
-            nonlocal previous, stable_since
+            nonlocal previous, stable_since, repositioned
             point = self.driver.js('''
                 for(const el of document.querySelectorAll('[data-skill-hunter-reference]')) {
                     if(el.getAttribute('data-skill-hunter-reference')!==arguments[0])continue;
@@ -276,6 +305,16 @@ class AuditBrowser:
                         if(document.elementFromPoint(x,y)?.closest('[data-skill-hunter-reference]')===el)return {x,y};
                     }
                 }return null;''', reference["id"])
+            if not point and not repositioned and time.monotonic() - stable_since > 0.6:
+                # A sticky header can cover the viewport midpoint on short or high-DPI screens.
+                self.driver.js('''
+                    const el = Array.from(document.querySelectorAll('[data-skill-hunter-reference]'))
+                        .find(el=>el.getAttribute('data-skill-hunter-reference')===arguments[0] && el.getClientRects().length);
+                    if (el) {
+                        el.scrollIntoView({block:"end",inline:"nearest",behavior:"instant"});
+                        window.scrollBy({top:Math.min(64, innerHeight * 0.15),behavior:"instant"});
+                    }''', reference["id"])
+                repositioned = True
             if point != previous:
                 previous, stable_since = point, time.monotonic()
             return point if point and time.monotonic() - stable_since >= 0.3 else None
@@ -374,28 +413,42 @@ def audit_target(browser, target, output, capture_html):
             return None
     try:
         initial = browser.load(target)
-        if blocked_document(initial):
-            result["checks"].append({"name": "source_access", "status": "blocked", "title": initial.get("title"), "message": initial.get("body"), "screenshot": evidence("blocked")})
+        issue = document_error(initial)
+        if issue:
+            result["checks"].append({"name": "source_access", "status": issue, "title": initial.get("title"),
+                                     "message": initial.get("body"), "screenshot": evidence(issue)})
+        elif initial.get("section_loaded") is False:
+            result["checks"].append({"name": "source_completeness", "status": "unavailable",
+                                     "required_section": target["required_section"],
+                                     "loading": initial.get("loading"), "missing": initial.get("missing"),
+                                     "last_section": initial.get("last_section"), "screenshot": evidence("partial")})
         else:
             before = browser.driver.js(SNAPSHOT, True)
-            result["source"] = {"title": before["title"], "text_length": len(before["text"]), "text_sha256": hashlib.sha256(before["text"].encode()).hexdigest(), "definition_count": before["definition_count"], "section_anchors": before["section_anchors"]}
+            result["source"] = {"title": before["title"], "text_length": len(before["text"]), "text_sha256": hashlib.sha256(before["text"].encode()).hexdigest(), "definition_count": before["definition_count"], "section_anchors": before["section_anchors"], "last_section": before.get("last_section")}
             if capture_html:
                 destination = output / f"{target['id']}-source.html"
                 browser.capture(destination)
                 result["source"]["capture"] = destination.name
+            annotation_started = time.monotonic()
             browser.set_enabled(True)
             def annotated_source():
                 snapshot = browser.driver.js(SNAPSHOT, False)
                 return snapshot if snapshot.get("references") else None
             after = wait_for(annotated_source, browser.timeout, "inline annotations")
+            result["annotation_ready_seconds"] = round(time.monotonic() - annotation_started, 3)
             result["reference_count"] = len(after["references"])
             result["references"] = after["references"][:100]
             check("source_text_preserved", before["text"] == after["text"])
             check("title_preserved", before["title"] == after["title"])
             check("original_elements_preserved", after["originals_retained"])
-            check("source_layout_preserved", before["box"] == after["box"] and before["overflow"] == after["overflow"])
+            check("source_layout_preserved", before["box"] == after["box"] and before["overflow"] == after["overflow"],
+                  before=before["box"], after=after["box"])
             if browser.fixtures or urlsplit(target["url"]).hostname == "sso.agc.gov.sg":
                 check("section_headings_plain", after["heading_annotations"] == 0, count=after["heading_annotations"])
+            if target.get("forbidden_labels"):
+                forbidden = {normal(label) for label in target["forbidden_labels"]}
+                unexpected = [ref["label"] for ref in after["references"] if normal(ref["label"]) in forbidden]
+                check("ambiguous_references_plain", not unexpected, unexpected=unexpected)
             probes = target.get("probes") or [{"label": ref["label"]} for ref in after["references"][:target.get("sample", 2)]]
             for index, probe in enumerate(probes):
                 label = normal(probe["label"])
